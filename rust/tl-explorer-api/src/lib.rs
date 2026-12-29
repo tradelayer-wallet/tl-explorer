@@ -181,19 +181,20 @@ impl Page {
     /// Route matching; anything else is the `**` error page (`None`).
     pub fn parse(path: &str) -> Option<Self> {
         let path = path.strip_prefix('/')?;
-        let segs: Vec<&str> = if path.is_empty() {
-            vec![]
-        } else {
-            path.split('/').collect()
-        };
-        match segs.as_slice() {
-            [] => Some(Page::Home),
-            ["addresses", a] => Address::parse(a).ok().map(Page::Address),
-            ["blocks", b] => parse_u64(b).ok().map(Page::Block),
-            ["last-winners"] => Some(Page::LastWinners),
-            ["tx", t] => Txid::parse(t).ok().map(Page::Tx),
-            ["properties", p] => parse_u64(p).ok().map(Page::Property),
-            ["contracts", c] => parse_u64(c).ok().map(Page::Contract),
+        if path.is_empty() {
+            return Some(Page::Home);
+        }
+        if path.len() > 256 {
+            return None;
+        }
+        let mut segs = path.split('/');
+        match (segs.next(), segs.next(), segs.next()) {
+            (Some("last-winners"), None, None) => Some(Page::LastWinners),
+            (Some("addresses"), Some(a), None) => Address::parse(a).ok().map(Page::Address),
+            (Some("blocks"), Some(b), None) => parse_u64(b).ok().map(Page::Block),
+            (Some("tx"), Some(t), None) => Txid::parse(t).ok().map(Page::Tx),
+            (Some("properties"), Some(p), None) => parse_u64(p).ok().map(Page::Property),
+            (Some("contracts"), Some(c), None) => parse_u64(c).ok().map(Page::Contract),
             _ => None,
         }
     }
@@ -260,21 +261,39 @@ pub fn link_for(kind: LinkType, value: &str) -> Option<Link> {
 }
 
 fn host_ok(h: &str) -> bool {
-    !h.is_empty()
-        && h.len() <= 253
-        && h.contains('.')
-        && !h.starts_with('.')
-        && !h.ends_with('.')
-        && h.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    if h.is_empty() || h.len() > 253 || !h.contains('.') || h.starts_with('.') || h.ends_with('.') {
+        return false;
+    }
+    let mut last_label = "";
+    for label in h.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return false;
+        }
+        last_label = label;
+    }
+    // Reject all-numeric TLDs (raw IPv4 addresses like 127.0.0.1 / 169.254.169.254)
+    // and reserved local/internal suffixes.
+    last_label.bytes().any(|b| b.is_ascii_alphabetic())
+        && !last_label.eq_ignore_ascii_case("localhost")
+        && !last_label.eq_ignore_ascii_case("local")
+        && !last_label.eq_ignore_ascii_case("internal")
 }
 
 /// An http(s) URL with a DNS host, or a bare host/path that gets `https://`.
 pub fn external_href(value: &str) -> Option<String> {
     let v = value.trim();
-    if v.len() > 2048
-        || v.bytes()
-            .any(|b| b <= b' ' || b == b'"' || b == b'<' || b == b'>' || b == b'\\')
+    if v.is_empty()
+        || v.len() > 2048
+        || v.bytes().any(|b| {
+            !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b'\'' | b'`' | b'<' | b'>' | b'\\')
+        })
     {
         return None;
     }
@@ -298,6 +317,36 @@ pub fn external_href(value: &str) -> Option<String> {
     Some(format!("{scheme}://{rest}"))
 }
 
+fn is_windows_reserved_device(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// `mock-api/server.js` file mapping: `__dirname + '/data' + path`, query stripped,
 /// `.json` appended. Legacy did no traversal check, so `/../../x` escaped `data/`.
 /// Returns the path relative to `data/`, or `None`.
@@ -309,8 +358,9 @@ pub fn mock_file(url_path: &str) -> Option<String> {
     }
     for seg in rel.split('/') {
         if seg.is_empty()
-            || seg == "."
-            || seg == ".."
+            || seg.starts_with('.')
+            || seg.ends_with('.')
+            || is_windows_reserved_device(seg)
             || !seg
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
