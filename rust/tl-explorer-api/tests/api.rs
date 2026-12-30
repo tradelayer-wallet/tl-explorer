@@ -248,3 +248,51 @@ fn committed_mock_fixtures_resolve() {
         assert!(data.join(&rel).is_file(), "{url} -> {rel}");
     }
 }
+
+#[test]
+fn external_href_rejects_xss_quotes_control_bytes_and_ssrf_hosts() {
+    let long_label = format!("https://{}.example.com", "a".repeat(64));
+    for bad in [
+        "https://example.com/'onclick='alert(1)",
+        "https://example.com/`x`",
+        "https://example.com/\x7f",
+        "https://example.com/\u{202e}txt",
+        "http://127.0.0.1/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/",
+        "http://0.0.0.0/",
+        "https://sub.localhost/x",
+        "https://printer.local/",
+        "http://metadata.google.internal/",
+        "https://a..b.com/",
+        "https://-evil.com/",
+        "https://evil-.com/",
+        long_label.as_str(),
+    ] {
+        assert_eq!(external_href(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn page_parse_rejects_oversized_paths_without_unbounded_split() {
+    let huge = "/a".repeat(100_000);
+    assert_eq!(Page::parse(&huge), None);
+}
+
+#[test]
+fn mock_file_rejects_dotfiles_trailing_dots_and_windows_device_names() {
+    for bad in [
+        "/.env",
+        "/dir/.secret",
+        "/tokens.",
+        "/dir./tokens",
+        "/...",
+        "/NUL",
+        "/CON.json",
+        "/dir/aux",
+        "/com1.json",
+        "/LPT9",
+    ] {
+        assert_eq!(mock_file(bad), None, "{bad:?}");
+    }
+}
